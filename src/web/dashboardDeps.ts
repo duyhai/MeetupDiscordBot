@@ -56,6 +56,13 @@ import {
   addBanIdentity,
   removeBanIdentity,
 } from '../lib/bans/identities.js';
+import {
+  BAN_EVENTS_READ,
+  BanAccounts,
+  BanEventsDeps,
+  readBanEvents,
+} from '../lib/bans/events.js';
+import { PostgresEventFeeRepository } from '../lib/repositories/postgresEventFeeRepository.js';
 import { PostgresSuspensionRepository } from '../lib/repositories/postgresSuspensionRepository.js';
 import {
   AddSuspensionDeps,
@@ -282,10 +289,48 @@ const workspaceModerationLog = async (entry: LogEntry) => {
  * The ban service bound to its production deps. moderationLog is
  * logModeration: an embed only, allowedMentions { parse: [] }, no content.
  */
+/** One per process: the group's upcoming events are kept 5 minutes. */
+const banGroupEvents = organizerGroupEvents(() => discordClient);
+
+/** What a ban looks at before it is saved; everything here only reads. */
+const banEventsDeps = (): BanEventsDeps => ({
+  live: () => banGroupEvents({ status: ['ACTIVE'] }),
+  copy: async (memberIds) =>
+    (await PostgresSnapshotRepository.instance()).upcomingOf(
+      memberIds,
+      new Date(),
+      BAN_EVENTS_READ,
+    ),
+  linkedMeetupId: async (discordUserId) =>
+    (
+      await (
+        await PostgresMemberRepository.instance()
+      ).findByDiscordId(discordUserId, BAN_EVENTS_READ)
+    )?.meetupId ?? undefined,
+  // Every stage but Off includes leadership, the only people who see this.
+  feesOn: () =>
+    productionFeatures().decide('event-fees', {
+      meetupMemberId: '',
+      leadership: true,
+    }),
+  fees: () => PostgresEventFeeRepository.instance(),
+  names: async (memberIds) =>
+    new Map(
+      [
+        ...(await (
+          await PostgresIdentityRepository.instance()
+        ).listMeetupMembers(memberIds, BAN_EVENTS_READ)),
+      ].map(([id, { name }]) => [id, name ?? '']),
+    ),
+});
+
 function banActions(
   isLeadership: (id: string) => Promise<boolean>,
 ): BanActions {
+  const eventsOf = (accounts: BanAccounts) =>
+    readBanEvents(banEventsDeps(), accounts);
   const deps: BanServiceDeps = {
+    eventsOf,
     now: () => new Date(),
     repository: () => PostgresBanRepository.instance(),
     moderationLog: workspaceModerationLog,
@@ -295,6 +340,7 @@ function banActions(
     meetupMemberName,
   };
   const identityDeps: BanIdentityDeps = {
+    eventsOf,
     now: () => new Date(),
     repository: () => PostgresBanRepository.instance(),
     moderationLog: workspaceModerationLog,
@@ -322,6 +368,7 @@ function banActions(
     }),
   };
   return {
+    eventsOf,
     record: (input) => recordBan(deps, input),
     import: (input) => importBans(deps, input),
     lift: (input) => liftBan(deps, input),

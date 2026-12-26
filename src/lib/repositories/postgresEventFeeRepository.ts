@@ -770,14 +770,20 @@ export class PostgresEventFeeRepository {
    * removed or not: a removed fee still belongs to its host, so another
    * host of the event is not offered to add one.
    */
-  async feesForEvents(meetupEventIds: readonly string[]): Promise<EventFee[]> {
+  async feesForEvents(
+    meetupEventIds: readonly string[],
+    limit?: ReadLimit,
+  ): Promise<EventFee[]> {
     const ids = meetupEventIds.filter(
       (id) => typeof id === 'string' && EVENT_ID.test(id),
     );
     if (ids.length === 0) {
       return [];
     }
-    const { rows } = await this.pool.query<FeeRow>(
+    const { rows } = await limitedRead<FeeRow>(
+      this.pool,
+      'event fees read',
+      limit,
       `SELECT ${FEE_COLUMNS} FROM event_fees
         WHERE meetup_event_id = ANY($1::TEXT[])
         ORDER BY event_start, id`,
@@ -1401,9 +1407,12 @@ export class PostgresEventFeeRepository {
     return rows[0]?.state;
   }
 
-  async paymentsOf(feeId: string): Promise<FeePayment[]> {
+  async paymentsOf(feeId: string, limit?: ReadLimit): Promise<FeePayment[]> {
     rowId(feeId);
-    const { rows } = await this.pool.query<PaymentRow>(
+    const { rows } = await limitedRead<PaymentRow>(
+      this.pool,
+      'fee payments read',
+      limit,
       `SELECT ${PAYMENT_COLUMNS} FROM event_fee_payments p
         WHERE fee_id = $1 ORDER BY opened_at, meetup_member_id`,
       [feeId],

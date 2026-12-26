@@ -16,6 +16,7 @@ import { type SafeHtml, html, localUrl, memberText } from '../html.js';
 import { pacificDate } from '../pageKit.js';
 import { staffLink } from '../staffNames.js';
 import { collapsible } from '../ui/collapsible.js';
+import { identityEventsText } from './banStep.js';
 
 /**
  * A ban's other accounts and names on the Banned page: the tags anyone who
@@ -244,6 +245,8 @@ function warningText(warning: BanIdentityWarning): SafeHtml {
     case 'staff-unknown':
       return html`We could not check whether this account belongs to someone on
       the staff. Check by hand first.`;
+    case 'events':
+      return identityEventsText(warning.events);
     default: {
       const { ban } = warning;
       return html`This account is

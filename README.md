@@ -339,6 +339,26 @@ records the rest of the file. A number as long as a Discord id (17 to 20
 digits) is refused as a Meetup member id when a ban or a suspension is typed or
 imported; ones already stored stay as they are and can still be lifted.
 
+- **Someone with an event coming up.** Add a ban looks for events the person
+  hosts or co-hosts that are still to come. With none, the ban is saved at
+  once. Otherwise a step in between asks "Ban now, or after the event?" and
+  lists the events, soonest first, with the other hosts, the fee and who paid.
+  It is a warning, never a block: "Ban now" saves exactly what was typed,
+  "Don't ban yet" saves nothing and sets no reminder, and "Back to the form"
+  keeps the text. The next steps show once more after saving. Adding another
+  Meetup or Discord account to a ban shows the same in its check; a CSV import
+  does not look. Only the 1.5 Leadership Team sees any of it, checked live.
+  - *Where it comes from.* All of the group's upcoming events on Meetup, matched
+    on each event's own list of hosts, so co-hosted ones are found. Meetup does
+    not say who is the host and who a co-host. The list is kept for 5 minutes.
+    When Meetup does not answer, the daily copy is used and the page gives its
+    date; when that has nothing either, the page says the events couldn't be
+    checked. Every look-up has its own time limit, and "Ban now" does none.
+    Drafts are not looked at.
+  - *Fees* (only while `event-fees` is not Off). Names of people the host marked
+    as paid; people who only say they paid are counted. Another host's fee shows
+    its price only. The host's payment details are never shown here. The site
+    holds no money.
 - **Reference view.** For the 1.5 Leadership Team only, the Banned page has a
   third choice beside Active and Lifted (`/dashboard/bans?show=reference`):
   every active ban as a large photo card, A to Z by name, with its ban number

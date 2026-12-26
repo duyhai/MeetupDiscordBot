@@ -15,6 +15,7 @@ import type {
 import type { AccountIds } from '../../../src/lib/hosts/accountIds.js';
 import { ChecklistKey } from '../../../src/lib/hosts/reviewChecklist.js';
 
+import type { BanEvents } from '../../../src/lib/bans/events.js';
 import { BanIdentity, BanRow, BanState } from '../../../src/lib/bans/types.js';
 import { OAuthStateRecord } from '../../../src/lib/client/oauth/state.js';
 import {
@@ -874,7 +875,16 @@ export function fakeWorkspaceActions() {
 /** BanActions whose methods resolve their success codes. */
 export function fakeBanActions() {
   return {
-    record: vi.fn(async (_input: unknown) => ({ code: 'recorded' as const })),
+    record: vi.fn(
+      async (_input: unknown): ReturnType<BanActions['record']> => ({
+        code: 'recorded',
+      }),
+    ),
+    eventsOf: vi.fn(async (_accounts: unknown): Promise<BanEvents> => ({
+      known: true,
+      feesKnown: true,
+      events: [],
+    })),
     import: vi.fn(async (_input: unknown) => ({
       code: 'imported' as const,
       count: 1,

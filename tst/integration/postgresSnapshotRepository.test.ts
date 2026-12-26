@@ -429,6 +429,35 @@ const event = (
       expect((await repo.eventsSince(days(3)))[0].hostIds).toEqual(['1', '3']);
     });
 
+    it('upcomingOf: events to come any of these host, soonest first, from the latest listing only', async () => {
+      // 61 gone, 62 later, 63 soon, 64 another host's, 65 started, 66 cancelled, 67 deleted.
+      expect(await repo.upcomingOf(['111'], NOW)).toBeUndefined();
+      const live = { status: 'ACTIVE' as const };
+      await repo.upsertEvents(
+        [event('61', days(-9), live), event('62', days(-8), live)],
+        days(1),
+      );
+      await repo.upsertEvents(
+        [
+          event('62', days(-8), { ...live, hostIds: ['222', '111'] }),
+          event('63', days(-2), live),
+          event('64', days(-2), { ...live, hostIds: ['222'] }),
+          event('65', days(1), live),
+          event('66', days(-3), { status: 'CANCELLED' }),
+          event('67', days(-3), live),
+        ],
+        NOW,
+      );
+      await repo.markDeleted('67', NOW);
+      const found = await repo.upcomingOf(['111', '333'], NOW);
+      expect(found?.at).toEqual(NOW);
+      expect(found?.events.map((e) => [e.id, e.hostIds])).toEqual([
+        ['63', ['111']],
+        ['62', ['222', '111']],
+      ]);
+      expect((await repo.upcomingOf(['999'], NOW))?.events).toEqual([]);
+    });
+
     it('flags, reads and clears an undercounted member', async () => {
       expect(await repo.isFlagged('m9')).toBe(false);
       await repo.flagUndercounted('m9', 3, 9);

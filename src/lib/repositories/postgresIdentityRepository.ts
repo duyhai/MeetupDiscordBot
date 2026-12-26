@@ -377,12 +377,16 @@ export class PostgresIdentityRepository {
    */
   async listMeetupMembers(
     memberIds: readonly string[],
+    limit?: ReadLimit,
   ): Promise<Map<string, { name: string | null; hasPhoto: boolean }>> {
-    const result = await this.pool.query<{
+    const result = await limitedRead<{
       meetup_member_id: string;
       name: string | null;
       has_photo: boolean;
     }>(
+      this.pool,
+      'member names read',
+      limit,
       `SELECT meetup_member_id, name,
               coalesce(octet_length(photo_thumb) BETWEEN 1 AND ${MAX_THUMB_BYTES},
                        false) AS has_photo

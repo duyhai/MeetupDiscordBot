@@ -477,6 +477,12 @@ line-height:1.4;overflow-wrap:anywhere}
 .ban-tag-remove p{margin:0 0 var(--s2);font-weight:400}
 .ban-tag-remove form{margin:0 0 var(--s2)}
 @media (max-width:767px),(pointer:coarse){.ban-tag-remove>summary{display:flex;align-items:center;min-height:44px;padding:0}}
+/* The step before a ban of someone with an event to come: two choices, each in its own box. */
+.ban-pick{margin:var(--s3) 0 0;padding:var(--s3);border:1px solid var(--line);border-radius:var(--radius-ctl)}
+.ban-pick>p{margin:0 0 var(--s2)}
+.ban-pick>ul{margin:0 0 var(--s3);padding-left:var(--s4)}
+.ban-next>ul{margin:0;padding-left:var(--s4)}
+.ui-dialog-body>.note>p:last-child{margin-bottom:0}
 .ui-dialog-body>.note{margin-top:0}
 .ui-dialog form.ban-add{margin:0 0 var(--s4)}
 .ui-dialog form.ban-add label.field input,.ui-dialog form.ban-add label.field select{max-width:none}

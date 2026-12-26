@@ -5,6 +5,7 @@ import {
   BanHolder,
   BanRow,
 } from '../../../src/lib/bans/types.js';
+import type { BanEvents } from '../../../src/lib/bans/events.js';
 import {
   BANNED_TAB_URL,
   BAN_NAME_LOOKUP_MS,
@@ -838,5 +839,113 @@ describe('banEntry', () => {
   it('a member id that is not digits shows as unknown id', () => {
     const entry = banEntry('recorded', ban({ memberId: '12a4' }), LEAD);
     expect(entry.fields?.[0]).toEqual({ name: 'Member', value: 'unknown id' });
+  });
+});
+
+describe('someone with an event coming up', () => {
+  const EVENTS = {
+    known: true as const,
+    feesKnown: true,
+    events: [
+      {
+        id: '10',
+        title: 'Sample event',
+        eventUrl: '',
+        startsAt: '2027-01-09T19:00:00-08:00',
+        otherHosts: [],
+      },
+    ],
+  };
+  const withEvents = (events: BanEvents) => {
+    const { deps, repo } = fakeDeps();
+    const eventsOf = vi.fn(async () => events);
+    return { deps: { ...deps, eventsOf }, repo, eventsOf };
+  };
+
+  it('is asked about first: nothing is recorded or posted', async () => {
+    const { deps, repo, eventsOf } = withEvents(EVENTS);
+    expect(await recordBan(deps, recordInput())).toEqual({
+      code: 'check-events',
+      events: EVENTS,
+      confirm: 'events:424242',
+    });
+    expect(eventsOf).toHaveBeenCalledWith({
+      meetupIds: ['424242'],
+      discordIds: [],
+    });
+    expect(repo.record).not.toHaveBeenCalled();
+    expect(deps.moderationLog).not.toHaveBeenCalled();
+  });
+
+  it('Ban now records what was typed without looking again', async () => {
+    const { deps, repo, eventsOf } = withEvents(EVENTS);
+    expect(
+      await recordBan(deps, recordInput({ confirm: 'events:424242' })),
+    ).toEqual({ code: 'recorded', stepsFor: 7 });
+    expect(eventsOf).not.toHaveBeenCalled();
+    expect(repo.record).toHaveBeenCalledWith({
+      memberId: '424242',
+      memberName: 'Ann',
+      bannedOn: '2026-10-01',
+      notes: 'Harassed members',
+      recordedBy: LEAD,
+    });
+  });
+
+  it('a confirmation for another person asks again', async () => {
+    const { deps, repo } = withEvents(EVENTS);
+    expect(
+      await recordBan(deps, recordInput({ confirm: 'events:1' })),
+    ).toMatchObject({ code: 'check-events' });
+    expect(repo.record).not.toHaveBeenCalled();
+  });
+
+  it('events that could not be checked are asked about too', async () => {
+    const { deps } = withEvents({ known: false });
+    expect(await recordBan(deps, recordInput())).toMatchObject({
+      code: 'check-events',
+      events: { known: false },
+    });
+  });
+
+  it('no event: recorded at once, as before', async () => {
+    const { deps } = withEvents({ ...EVENTS, events: [] });
+    expect(await recordBan(deps, recordInput())).toEqual({ code: 'recorded' });
+  });
+
+  it('already banned is said at once, not after the step', async () => {
+    const { deps, repo, eventsOf } = withEvents(EVENTS);
+    repo.bansHolding.mockResolvedValue([
+      { banId: 3, memberId: '424242', memberName: '', active: true },
+    ]);
+    expect(await recordBan(deps, recordInput())).toEqual({
+      code: 'already-banned',
+    });
+    expect(eventsOf).not.toHaveBeenCalled();
+  });
+
+  it('a failing look at the ban list does not stop the step', async () => {
+    const { deps, repo } = withEvents(EVENTS);
+    repo.bansHolding.mockRejectedValue(new Error('down'));
+    expect(await recordBan(deps, recordInput())).toMatchObject({
+      code: 'check-events',
+    });
+  });
+
+  it('banned by another leader meanwhile: Ban now says so', async () => {
+    const { deps, repo } = withEvents(EVENTS);
+    repo.record.mockResolvedValue({ ok: false } as never);
+    expect(
+      await recordBan(deps, recordInput({ confirm: 'events:424242' })),
+    ).toEqual({ code: 'already-banned' });
+  });
+
+  it('is for Leadership only: nobody else learns of the events', async () => {
+    const { deps } = fakeDeps(false);
+    const eventsOf = vi.fn(async () => EVENTS);
+    expect(await recordBan({ ...deps, eventsOf }, recordInput())).toEqual({
+      code: 'not-leadership',
+    });
+    expect(eventsOf).not.toHaveBeenCalled();
   });
 });

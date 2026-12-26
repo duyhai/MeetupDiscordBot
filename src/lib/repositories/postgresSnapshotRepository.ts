@@ -4,7 +4,12 @@ import Configuration from '../../configuration.js';
 import { EventSummary } from '../client/meetup/types.js';
 import { SnapshotEvent, SnapshotRsvp } from '../snapshot/meetup.js';
 import { HostedEvent } from '../wrapped/stats.js';
-import { dashboardPool, inDashboardTransaction } from './dashboardPool.js';
+import {
+  dashboardPool,
+  inDashboardTransaction,
+  ReadLimit,
+  limitedRead,
+} from './dashboardPool.js';
 
 export type SnapshotKind = 'full' | 'incremental';
 
@@ -141,6 +146,13 @@ export interface SnapshotReader {
   ): Promise<void>;
   /** A later cross-check agreed: the snapshot path again. */
   clearFlag(meetupId: string): Promise<void>;
+}
+
+/** The upcoming events of some hosts, as the latest listing had them. */
+export interface UpcomingCopy {
+  /** When that listing was read from Meetup. */
+  at: Date;
+  events: (EventSummary & { hostIds: string[] })[];
 }
 
 interface RunRow {
@@ -723,6 +735,46 @@ export class PostgresSnapshotRepository
       dateTime: row.date_time.toISOString(),
       hostIds: row.host_ids,
     }));
+  }
+
+  /**
+   * Published events still to come that any of these host, soonest first, from
+   * the latest listing only: an event deleted since an older one is not in it
+   * but keeps its row. undefined before any listing.
+   */
+  async upcomingOf(
+    memberIds: string[],
+    now: Date,
+    limit?: ReadLimit,
+  ): Promise<UpcomingCopy | undefined> {
+    const latest = await limitedRead<{ at: Date | null }>(
+      this.pool,
+      'latest listing read',
+      limit,
+      'SELECT max(listed_at) AS at FROM meetup_events',
+    );
+    const at = latest.rows[0]?.at;
+    if (!at) {
+      return undefined;
+    }
+    const result = await limitedRead<EventRow & { host_ids: string[] }>(
+      this.pool,
+      'upcoming events read',
+      limit,
+      `SELECT e.event_id, e.title, e.date_time, e.event_url, e.status, e.host_ids
+         FROM meetup_events e
+        WHERE e.host_ids && $1::text[] AND e.status = 'ACTIVE'
+          AND e.deleted_at IS NULL AND e.date_time > $2 AND e.listed_at = $3
+        ORDER BY e.date_time, e.event_id`,
+      [memberIds, now, at],
+    );
+    return {
+      at,
+      events: result.rows.map((row) => ({
+        ...summary(row),
+        hostIds: row.host_ids,
+      })),
+    };
   }
 
   async attendeesOf(eventIds: string[]): Promise<Record<string, string[]>> {

@@ -10,6 +10,7 @@ import {
 import { dashboardLocals } from '../dashboardRouter.js';
 import { SafeHtml, html, localUrl } from '../html.js';
 import { sniffImageType } from '../images.js';
+import type { BanEvents } from '../../lib/bans/events.js';
 import { BanState } from '../../lib/bans/types.js';
 import { pacificToday } from '../../lib/helpers/suspensionList.js';
 import {
@@ -28,6 +29,7 @@ import {
   banReferenceBody,
 } from './banReference.js';
 import { identityCheckNotice, isBanIdentities } from './banOtherAccounts.js';
+import { type BanStep, banNextSteps } from './banStep.js';
 import {
   type BanKept,
   type BanOpen,
@@ -35,6 +37,7 @@ import {
   banOpenFor,
   banResultNotice,
   banStaffIds,
+  banStep,
   bannedTabBody,
   bannedTabPath,
   isBanRow,
@@ -119,6 +122,8 @@ export interface BannedPageRender {
   kept?: BanKept;
   /** See BannedTabView.notActive. */
   notActive?: boolean;
+  /** See BannedTabView.step; `kept` is then given too. */
+  step?: BanStep;
 }
 
 /**
@@ -162,6 +167,28 @@ export async function renderBannedPage(
     if (kept === undefined) {
       // What was just saved is said even when the list cannot be read.
       unavailable(res, 'Bans', view.notice);
+      return;
+    }
+    if (view.step) {
+      // The list does not matter here: the step works without it.
+      const { title, body } = banStep({
+        step: view.step,
+        kept,
+        csrf: dashboardLocals(res).session.csrfToken,
+        // No list to say which page it is on: back to the first one.
+        place: '',
+        show: 'active',
+        page: 1,
+      });
+      dashboardPage(res, {
+        title: 'Banned members',
+        status: view.status ?? 503,
+        address,
+        body: html`<div class="card">
+          <h1>${title}</h1>
+          ${body}
+        </div>`,
+      });
       return;
     }
     dashboardPage(res, {
@@ -222,6 +249,7 @@ export async function renderBannedPage(
         ...(linked !== undefined && { linked }),
         ...(kept !== undefined && { kept }),
         notActive: view.notActive === true,
+        ...(view.step !== undefined && { step: view.step }),
       })}
     </div>`,
   });
@@ -345,7 +373,12 @@ export function registerBanRoutes(
    * pop-up, so the page reopens it with the message inside; a success, or
    * a refusal about the viewer's role, never does.
    */
-  const back = (res: Response, code: BanResultCode, open?: BanOpen) => {
+  const back = (
+    res: Response,
+    code: BanResultCode,
+    open?: BanOpen,
+    after?: number,
+  ) => {
     const reopen = open && banOpenFor(code, 'add') ? open : undefined;
     res.redirect(
       303,
@@ -353,6 +386,7 @@ export function registerBanRoutes(
         result: code,
         ...(reopen && { open: reopen }),
         ...(reopen && 'id' in reopen && { page: sentFrom(res.req).page }),
+        ...(after !== undefined && { after }),
       }),
     );
   };
@@ -371,10 +405,12 @@ export function registerBanRoutes(
     code: BanResultCode,
     sent: SentForm,
     notice: SafeHtml | '' = banResultNotice(code),
+    /** The ban this saved, when its next steps should show. */
+    after: number | undefined = undefined,
   ): Promise<void> => {
     const roleUnknown = code === 'leadership-unavailable';
     if (!roleUnknown && banOpenFor(code, 'add') === undefined) {
-      back(res, code);
+      back(res, code, undefined, after);
       return;
     }
     const { show, page } = sentFrom(res.req);
@@ -390,6 +426,54 @@ export function registerBanRoutes(
       kept: sent.kept,
       notActive: code === 'not-active',
     });
+  };
+
+  /**
+   * What is left to do about the events of the ban just saved: read afresh
+   * from its accounts, so a reload shows what is still open. It names people
+   * who paid, so Discord is asked live whether the viewer is Leadership;
+   * for anyone else, a lifted ban or an unreadable one there is nothing.
+   */
+  const nextSteps = async (
+    userId: string,
+    banId: number,
+  ): Promise<SafeHtml | ''> => {
+    if ((await leadershipOf(deps.isLeadership, userId)) !== 'leader') {
+      return '';
+    }
+    const unknown: BanEvents = { known: false };
+    try {
+      const accounts = await withDeadline(BAN_REFUSED_LOAD_MS, async () => {
+        const bans = await deps.bans();
+        const place = await bans.placeOf(banId);
+        if (place?.state !== 'active') {
+          return undefined;
+        }
+        const [ban] = await bans.listPage({
+          state: 'active',
+          offset: place.index,
+          limit: 1,
+        });
+        if (ban?.id !== banId) {
+          return undefined;
+        }
+        const others = (await bans.identitiesOf([banId])).get(banId) ?? [];
+        const valuesOf = (kind: string) =>
+          others.filter((i) => i.kind === kind).map((i) => i.value);
+        return {
+          meetupIds: [ban.memberId, ...valuesOf('meetup')],
+          discordIds: valuesOf('discord'),
+        };
+      });
+      return accounts === undefined
+        ? ''
+        : banNextSteps(await deps.banActions.eventsOf(accounts));
+    } catch (error: unknown) {
+      logger.warn(
+        `Next steps after a ban failed: ${error instanceof Error ? error.name : 'Error'}`,
+      );
+      return banNextSteps(unknown);
+    }
   };
 
   // As the workspace month page: a cached live answer (up to 60 s) decides
@@ -430,10 +514,19 @@ export function registerBanRoutes(
       await renderBanReferencePage(res, deps);
       return;
     }
+    const notice = banResultNotice(req.query.result);
+    const after = parseBanLink(req.query.after);
+    const { result } = req.query;
+    const steps =
+      after !== undefined &&
+      typeof result === 'string' &&
+      (result.startsWith('recorded') || result === 'identity-added')
+        ? await nextSteps(session.userId, after)
+        : '';
     await renderBannedPage(res, deps, {
       show: parseBanShow(req.query.show),
       page: parsePage(req.query.page),
-      notice: banResultNotice(req.query.result),
+      notice: html`${notice}${steps}`,
       leader,
       open: banOpenFor(req.query.result, req.query.open),
     });
@@ -502,8 +595,29 @@ export function registerBanRoutes(
     if (!(await leaderOrBack(res, sent))) {
       return;
     }
-    if (anyRepeated(body, ['memberId', 'memberName', 'bannedOn', 'notes'])) {
+    if (
+      anyRepeated(body, [
+        'memberId',
+        'memberName',
+        'bannedOn',
+        'notes',
+        'confirm',
+        'step',
+      ])
+    ) {
       await answerForm(res, 'invalid', sent);
+      return;
+    }
+    if (text(body, 'step') === 'back') {
+      // "Back to the form": nothing is saved, the text is where it was.
+      await renderBannedPage(res, deps, {
+        ...sentFrom(req),
+        notice: '',
+        leader: true,
+        status: 200,
+        open: sent.open,
+        kept,
+      });
       return;
     }
     const { session } = dashboardLocals(res);
@@ -512,10 +626,31 @@ export function registerBanRoutes(
         // Always the session's user, never a form field.
         actor: session.userId,
         ...kept,
+        confirm: text(body, 'confirm'),
         leadershipConfirmed: true,
       }),
     );
-    await answerForm(res, result?.code ?? 'error', sent);
+    if (result?.code === 'check-events') {
+      // Nothing is stored yet: their events first.
+      const { events, confirm } = result;
+      await renderBannedPage(res, deps, {
+        ...sentFrom(req),
+        notice: '',
+        leader: true,
+        status: 422,
+        open: sent.open,
+        kept,
+        step: { events, confirm },
+      });
+      return;
+    }
+    await answerForm(
+      res,
+      result?.code ?? 'error',
+      sent,
+      undefined,
+      result?.stepsFor,
+    );
   }) as RequestHandler);
 
   // POST /dashboard/bans/import: one CSV, all rows or none.
@@ -646,7 +781,13 @@ export function registerBanRoutes(
       await answerForm(res, 'invalid', asked, identityCheckNotice(result));
       return;
     }
-    await answerForm(res, result?.code ?? 'error', sent);
+    await answerForm(
+      res,
+      result?.code ?? 'error',
+      sent,
+      undefined,
+      result?.stepsFor,
+    );
   }) as RequestHandler);
 
   // POST /dashboard/bans/:id/identities/:identityId/remove: only through

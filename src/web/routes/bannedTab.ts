@@ -19,6 +19,7 @@ import { pacificDate, pacificDateTime } from '../pageKit.js';
 import { PAGE_SIZE, pageNav } from '../paging.js';
 import { collapsible } from '../ui/collapsible.js';
 import { modal } from '../ui/modal.js';
+import { type BanStep, banStepBody, banStepTitle } from './banStep.js';
 import {
   type BanIdentities,
   otherAccountTags,
@@ -98,6 +99,8 @@ export function bannedTabPath(
     result?: string;
     open?: BanOpen;
     page?: number;
+    /** The ban just saved whose next steps are shown. */
+    after?: number;
   } = {},
 ): string {
   const query = new URLSearchParams();
@@ -112,6 +115,9 @@ export function bannedTabPath(
   }
   if (params.page !== undefined && params.page > 1) {
     query.set('page', String(params.page));
+  }
+  if (params.after !== undefined) {
+    query.set('after', String(params.after));
   }
   const search = query.toString();
   return `${dashboardPath(DASHBOARD_PATHS.bans)}${search ? `?${search}` : ''}`;
@@ -155,6 +161,7 @@ export const BAN_RESULT_MESSAGES = {
   'notes-too-long': 'The notes are too long (up to 2000 characters).',
   'already-banned':
     'This member already has an active ban. Nothing was recorded.',
+  'not-banned': 'No ban was saved. When it is time, add the ban here yourself.',
   'not-active': 'That ban is not active (already lifted, or not found).',
   'reason-required': 'Add a reason for lifting the ban, then try again.',
   'reason-too-long': 'That reason is too long (up to 500 characters).',
@@ -198,6 +205,7 @@ const BAN_RESULT_INFO: ReadonlySet<BanResultCode> = new Set([
   'recorded-also-elsewhere',
   'recorded-others-unknown',
   'imported',
+  'not-banned',
   'lifted',
   'photo-saved',
   'identity-added',
@@ -290,6 +298,8 @@ export interface BannedTabView {
   kept?: BanKept;
   /** The refusal was `not-active`; see keptToCopy. */
   notActive?: boolean;
+  /** Add a ban asks about their events first, with `kept` as typed. */
+  step?: BanStep;
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -728,6 +738,43 @@ function bansList(view: BannedTabView, open: BanShown | undefined): SafeHtml {
 }
 
 /**
+ * The step between Add ban and saving, on what was typed. Nothing typed is
+ * in an address: the form carries it, hidden, exactly as it came.
+ */
+export function banStep(options: {
+  step: BanStep;
+  kept: BanKept;
+  csrf: string;
+  place: SafeHtml | '';
+  show: BanShow;
+  page: number;
+}): { title: SafeHtml; body: SafeHtml } {
+  const { step, kept, csrf, place, show, page } = options;
+  return {
+    title: banStepTitle(step.events, kept.memberName ?? ''),
+    body: banStepBody({
+      step,
+      action: localUrl(dashboardPath(DASHBOARD_PATHS.bans)),
+      notYet: localUrl(bannedTabPath({ show, page, result: 'not-banned' })),
+      fields: html`${csrfField(csrf)}${place}
+        <input
+          type="hidden"
+          name="memberId"
+          value="${kept.memberId ?? ''}"
+        /><input
+          type="hidden"
+          name="memberName"
+          value="${kept.memberName ?? ''}"
+        /><input
+          type="hidden"
+          name="bannedOn"
+          value="${kept.bannedOn ?? ''}"
+        /><input type="hidden" name="notes" value="${kept.notes ?? ''}" />`,
+    }),
+  };
+}
+
+/**
  * Add one ban and import a CSV, behind one "Add a ban" button (ui/modal):
  * Leadership only (display). After a refusal the form that was sent holds
  * what was typed; a date cleared on purpose stays cleared.
@@ -738,6 +785,25 @@ function addBanPopup(
 ): SafeHtml {
   const mine = open?.kind === 'add' || open?.kind === 'import';
   const kept: BanKept = (mine && view.kept) || {};
+  if (mine && view.step) {
+    const { title, body } = banStep({
+      step: view.step,
+      kept,
+      csrf: view.csrf,
+      place: placeFields(view),
+      show: view.show,
+      page: view.page,
+    });
+    return modal({
+      trigger: { label: 'Add a ban', tone: 'primary' },
+      title,
+      body,
+      open: true,
+      // Not on Ban now: Enter must not ban before anything is read.
+      focusTitle: true,
+      noClose: true,
+    });
+  }
   // The newline after each textarea's tag: see liftForm.
   // prettier-ignore
   const body = html`${mine ? view.notice : ''}
@@ -826,7 +892,12 @@ function openOnThisPage(view: BannedTabView): BanShown | undefined {
       ? { kind: 'link', id: linked }
       : undefined;
   }
-  if (open === undefined || !view.leader || view.notice === '') {
+  // With no notice, only a form that is given back what it held is open.
+  if (
+    open === undefined ||
+    !view.leader ||
+    (view.notice === '' && view.kept === undefined)
+  ) {
     return undefined;
   }
   if (!('id' in open)) {
