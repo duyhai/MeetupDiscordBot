@@ -1639,6 +1639,19 @@ describe('the daily run with the real reporter', () => {
       },
     );
 
+    it('on a join request, never posted: one id alert when nobody on the roster is known to be in the group', async () => {
+      const { deps, alerts, state } = await left('pending', false);
+      state.list = [byId];
+      const nobody = [{ ...member('2001', SAME), status: null }];
+      expect(await runBanWatchDaily(deps, nobody)).toMatchObject({
+        retried: 0,
+        kept: 1,
+      });
+      expect(alerts.posted.map((entry) => entry.description)).toEqual([
+        expect.stringContaining('Meetup member 2001 is in the Meetup group.'),
+      ]);
+    });
+
     it.each([true, false])(
       'on Discord: the banned Meetup account linked since gets through, once (alerted: %s)',
       async (alerted) => {

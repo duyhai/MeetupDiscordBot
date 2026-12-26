@@ -416,7 +416,6 @@ function serverPeople(
     })),
     ...held.map((hit) => ({ hit, alerted: false })),
   ].filter(({ hit }) => isDiscordSource(hit.source));
-  const known = new Set(seen.map(({ hit }) => hit.subject.discordId?.trim()));
   // The links first: the account linked now is the one an alert should name.
   let linked = 0;
   for (const link of links) {
@@ -424,7 +423,7 @@ function serverPeople(
     const meetupId = link.meetupId ?? undefined;
     const matches = matchSubject(index, { discordId, meetupId }).length > 0;
     linked += matches ? 1 : 0;
-    if (matches || known.has(discordId)) {
+    if (matches) {
       const person = personOf(discordId);
       if (meetupId !== undefined) {
         person.meetupIds.add(String(meetupId).trim());
@@ -558,13 +557,14 @@ function recheck(
       !known.today.has(banHitPersonId(claim))
     ) {
       const match = matchNow(hit, known);
-      // A join request does not wait for the group when their status is
-      // missing: they get no other alert (see `asked` in the run).
+      // A join request matched on an id does not wait for the group: someone
+      // whose status is missing gets no other alert (see `asked` in the run).
       const groupUnread =
         known.rosterIds.size === 0 &&
         !isDiscordSource(hit.source) &&
         !(
           hit.source === 'pending' &&
+          isCertainReason(hit.match.reason) &&
           known.unknownIds.has(hit.subject.meetupId ?? '')
         );
       if (match === undefined || hasEnded(hit, known)) {

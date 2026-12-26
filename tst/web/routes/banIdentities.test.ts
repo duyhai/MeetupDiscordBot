@@ -128,6 +128,18 @@ describe('tags', () => {
     expect(words(popup(alder))).toContain('No other accounts or names.');
   });
 
+  it.each([true, false])(
+    'say what a name is for, without pointing moderators to a page they cannot open (leader: %s)',
+    async (leader) => {
+      const { get } = await setup({ leader });
+      const text = words(popup(rowOf((await get(TAB)).text, 4)));
+      expect(text).toContain(
+        'A name never leads to an alert. It only helps the Leadership Team compare new members.',
+      );
+      expect(text).not.toContain('New members page');
+    },
+  );
+
   it('a name is escaped and isolated', async () => {
     const { get } = await setup({
       identities: [

@@ -142,8 +142,8 @@ export function isCertainReason(reason: BanHitReason): boolean {
 
 /**
  * One alert's identity. The same key is alerted once, and again only when an
- * id match follows an earlier version's name match, or when the person left and came back (a
- * `picture` hit: never again).
+ * id match follows an earlier version's name match, or when the person left
+ * and came back (a `picture` hit: never again).
  */
 export interface BanHitKey {
   banId: number;

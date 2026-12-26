@@ -397,9 +397,9 @@ imported; ones already stored stay as they are and can still be lifted.
   (`src/lib/repositories/bannedAccounts.ts`): the ban's own Meetup id, every
   other Meetup or Discord account recorded on it, and the account one of those
   is linked to. A name never counts; only the New members page compares
-  names. A lifted ban counts for nobody. For an event request both accounts on it are
-  asked about, and the Discord account linked now. If the ban list can't be
-  read, nobody new is let in and nothing is published.
+  names. A lifted ban counts for nobody. For an event request both accounts on
+  it are asked about, and the Discord account linked now. If the ban list can't
+  be read, nobody new is let in and nothing is published.
 - **An active ban closes the host site.** Signing in, pay links, linking an
   account, `/meetup_request_event` and publishing a waiting request are all
   refused. So the 1.5 Leadership Team gets no Approve for someone banned, on
@@ -515,13 +515,14 @@ imported; ones already stored stay as they are and can still be lifted.
     up to 60 s to show in these checks (a lifted ban can still alert for that
     long).
   - *Near name, on the New members page only.* Case, punctuation and
-    invisible (zero-width) characters are ignored, and so are accents, the hamza and madda on Arabic letters, and
-    Arabic and Hebrew vowel points. A name with an invisible character is read
-    both with it as nothing and with it as a space. `Đ` and `Ð` count as `D`,
-    `Ħ` as `H`, `Ł` as `L`, `ı` as `i`, `ø` as `o`, `æ` as `ae` and `ß` as
-    `ss`. In kana, Thai and Indic scripts a mark makes another letter (`が` is
-    not `か`, `राम` is not `रोम`) and is kept, except the Indic dot (nukta).
-    The identical display name always matches, in any word order, whatever its
+    invisible (zero-width) characters are ignored, and so are accents, the
+    hamza and madda on Arabic letters, and Arabic and Hebrew vowel points. A
+    name with an invisible character is read both with it as nothing and with
+    it as a space. `Đ` and `Ð` count as `D`, `Ħ` as `H`, `Ł` as `L`, `ı` as
+    `i`, `ø` as `o`, `æ` as `ae` and `ß` as `ss`. In kana, Thai and Indic
+    scripts a mark makes another letter (`が` is not `か`, `राम` is not `रोम`)
+    and is kept, except the Indic dot (nukta). The identical display name
+    always matches, in any word order, whatever its
     length, number of words or script ("Minh N." and "Minh N.", a single name,
     a Chinese or Korean name). Besides that, two names match when every word
     is the same but one, and that one is the longest word of the name, at
@@ -575,9 +576,9 @@ imported; ones already stored stay as they are and can still be lifted.
     again by a later run. Each claim carries a token, so a slow poster whose
     claim was taken over cannot release or mark the other's. One sighting that
     cannot be recorded is logged and the rest of the batch goes on. At most 10
-    new alerts per run (at most 3 for one person's RSVPs, and the second and third only after everyone else's matches of
-    that run, held ones included), then one "more hits than usual" post that
-    counts only what was
+    new alerts per run (at most 3 for one person's RSVPs, and the second and
+    third only after everyone else's matches of that run, held ones included),
+    then one "more hits than usual" post that counts only what was
     never alerted; the rest come on the next runs. An alert carries ids, the
     ban record number and links: that ban (`/dashboard/bans?ban=12`, which
     opens it for Moderators and the Leadership Team, also once it is lifted),
@@ -587,9 +588,6 @@ imported; ones already stored stay as they are and can still be lifted.
     (see "Photos in the alerts"). Someone who has to sign in first comes
     back to that ban afterwards (`src/web/dashboardReturn.ts`: only pages under
     `/dashboard`).
-  - *What it can still miss or get wrong.* It goes by the accounts
-    recorded on a ban and the ones linked to those. Everyone else is for a
-    person to compare, with the help of the New members page.
     Someone kicked in the seconds between the lookup and the post is still
     reported as there. When a person leaves the server and is back within
     seconds, and the note that they left is saved late, that return can be
@@ -623,8 +621,8 @@ imported; ones already stored stay as they are and can still be lifted.
     joined. Someone the roster has who is not in the group is not listed until
     they are; someone who was already on the roster without being a member
     when this rule came in is not shown as new when they join. Ban alerts
-    cover their accounts all the same. Pictures are the ones the sweep already stores; their addresses
-    hold a row number, never a Meetup id.
+    cover their accounts all the same. Pictures are the ones the sweep already
+    stores; their addresses hold a row number, never a Meetup id.
     The list is `member_new_sightings`, one row per person, written inside
     the sweep before it stores any baseline; `member_new_sighting_runs` has
     one row per day the roster was read, so the page can name the days with
