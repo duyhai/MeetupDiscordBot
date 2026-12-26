@@ -227,7 +227,9 @@ describe('trends page', () => {
     });
     const res = await get(PAGE);
     expect(res.status).toBe(200);
-    expect(res.text).not.toMatch(/NaN|Infinity/);
+    // The page's random nonce can itself contain "NaN".
+    const page = res.text.replace(/nonce="[^"]*"/g, '');
+    expect(page).not.toMatch(/NaN|Infinity/);
     expect(rowFor(res.text, 'No-shows per month', '2026-09')).toEqual([
       '2026-09',
       '0',
