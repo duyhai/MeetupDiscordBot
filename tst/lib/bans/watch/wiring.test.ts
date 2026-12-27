@@ -883,7 +883,7 @@ describe('defaultBanWatchDailyDeps', () => {
     expect(text).not.toMatch(/Other Human|<@|@everyone|@here/);
   });
 
-  it('compares a held name match with the name stored for the link, and shows or logs it nowhere', async () => {
+  it('drops a stored match on a name, and says that name nowhere', async () => {
     fakes.stage = 'leadership';
     fakeMeetup();
     fakes.repo.watchList.mockResolvedValue([
@@ -901,25 +901,16 @@ describe('defaultBanWatchDailyDeps', () => {
     ]);
     fakes.listAll.mockResolvedValue([
       { discordUserId: DISCORD, meetupId: '2002', meetupName: 'Test Person' },
-      { discordUserId: '222222222222222222', meetupId: null, meetupName: null },
     ]);
     fakes.guildMemberFetch.mockReset().mockResolvedValue({});
     const { defaultBanWatchDailyDeps, runBanWatchDaily } = await dailyModule();
-    await runBanWatchDaily(defaultBanWatchDailyDeps(client), [member('5')]);
-    const about = fakes.logAlert.mock.calls
-      .map(([, entry]) => entry)
-      .filter((entry) => entry.description?.includes(DISCORD));
-    expect(about).toHaveLength(1);
-    expect(about[0].title).toMatch(/^Check/);
-    expect(about[0].description).toContain('is in the Discord server');
-    for (const said of [
-      about,
-      fakes.repo.storeHits.mock.calls,
-      fakes.repo.claimHit.mock.calls,
-      fakes.logged,
-    ]) {
-      expect(JSON.stringify(said)).not.toMatch(/Test Person/);
-    }
+    const result = await runBanWatchDaily(defaultBanWatchDailyDeps(client), [
+      { ...member('2002'), name: 'Test Person' },
+    ]);
+    expect(result).toMatchObject({ dropped: 1, retried: 0, kept: 0 });
+    expect(fakes.logAlert).not.toHaveBeenCalled();
+    expect(fakes.repo.claimHit).not.toHaveBeenCalled();
+    expect(JSON.stringify(fakes.logged)).not.toMatch(/Test Person/);
   });
 
   it('offers again the stored hits that were never posted', async () => {
@@ -969,11 +960,12 @@ describe('productionBanLiveDeps', () => {
   it('alerts once per verify to the bot alerts channel, and reads the flag and list once a minute', async () => {
     fakes.stage = 'leadership';
     const { checkBanLive, productionBanLiveDeps } = await liveModule();
-    await checkBanLive(productionBanLiveDeps(client), 'verify', {
+    const person = {
       meetupId: '1001',
       discordId: DISCORD,
       name: 'Test Person',
-    });
+    };
+    await checkBanLive(productionBanLiveDeps(client), 'verify', person);
     await checkBanLive(productionBanLiveDeps(client), 'server-join', {
       discordId: '222222222222222222',
     });

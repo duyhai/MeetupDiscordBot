@@ -196,7 +196,6 @@ describe('linkMeetupAccount', () => {
     expect(t.deps.watchBans).toHaveBeenCalledWith({
       meetupId: GUEST_HOST_MEETUP_BLACKLIST[0],
       discordId: DISCORD,
-      name: SELF.name,
     });
   });
 

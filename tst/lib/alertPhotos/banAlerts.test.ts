@@ -9,6 +9,7 @@ import {
   BAN_PICTURE_MS,
   BAN_PICTURES_RUN_MS,
   BanAlertDeps,
+  BanAlertHit,
   BanHit,
   banHitEntry,
   banReportRun,
@@ -36,8 +37,8 @@ beforeAll(async () => {
 });
 afterEach(() => vi.useRealTimers());
 
-const nameHit = (meetupId = '1001', banId = 7): BanHit => ({
-  match: { banId, reason: 'name' },
+const idHit = (meetupId = '1001', banId = 7): BanAlertHit => ({
+  match: { banId, reason: 'meetup-id' },
   source: 'roster',
   subject: { meetupId, name: 'Sample Person' },
 });
@@ -90,10 +91,10 @@ function setUp(over: Partial<BanPhotoDeps> = {}, postOk = true) {
 }
 
 describe('a ban alert with its picture', () => {
-  it.each(['name', 'meetup-id', 'picture'] as const)(
+  it.each(['discord-id', 'meetup-id', 'picture'] as const)(
     'goes out once with the same text as before (%s)',
     async (reason) => {
-      const hit = { ...nameHit(), match: { banId: 7, reason } };
+      const hit = { ...idHit(), match: { banId: 7, reason } };
       const t = setUp();
       expect(await reportBanHits(t.deps, [hit])).toMatchObject({ posted: 1 });
       expect(t.order).toEqual(['claim', 'picture', 'stands', 'post', 'mark']);
@@ -104,22 +105,19 @@ describe('a ban alert with its picture', () => {
     },
   );
 
-  it('a match on a name still says it is most likely someone else, and nothing says who', async () => {
+  it('nothing in the text or the picture says who it is', async () => {
     const t = setUp();
-    await reportBanHits(t.deps, [nameHit()]);
+    await reportBanHits(t.deps, [idHit()]);
     const [{ entry, picture }] = t.posts;
-    expect(entry.description).toContain(
-      'this is most likely a different person',
-    );
     expect(JSON.stringify(entry) + picture.alt).not.toMatch(/Sample|Person/);
     expect(picture).not.toHaveProperty('note');
   });
 
   it('Off: posted with the same single argument as before', async () => {
     const t = setUp({ enabled: async () => false });
-    await reportBanHits(t.deps, [nameHit()]);
+    await reportBanHits(t.deps, [idHit()]);
     expect(t.posts).toEqual([
-      { entry: banHitEntry(nameHit()), picture: undefined, args: 1 },
+      { entry: banHitEntry(idHit()), picture: undefined, args: 1 },
     ]);
   });
 
@@ -143,14 +141,14 @@ describe('a ban alert with its picture', () => {
       const run = { ...banReportRun(), photoUrls: () => ['https://a.test/a'] };
       const counts = await reportBanHits(
         t.deps,
-        [nameHit()],
+        [idHit()],
         undefined,
         undefined,
         run,
       );
       expect(counts).toMatchObject({ posted: 1, failed: 0 });
       expect(t.posts).toHaveLength(1);
-      expect(t.posts[0].entry).toEqual(banHitEntry(nameHit()));
+      expect(t.posts[0].entry).toEqual(banHitEntry(idHit()));
       expect(t.posts[0].picture !== undefined).toBe(shown);
       expect(t.store.postedCount()).toBe(1);
     },
@@ -159,14 +157,14 @@ describe('a ban alert with its picture', () => {
   it('a file packed with 100 MB of text is shown as the small photo it is', async () => {
     const packed = withPngChunks(red, textBombs('zTXt', 20, 5_000_000));
     const t = setUp({ banPhoto: async () => packed });
-    await reportBanHits(t.deps, [nameHit()]);
+    await reportBanHits(t.deps, [idHit()]);
     expect(t.posts).toHaveLength(1);
   });
 
   it('reads that hang hold the text up for 3 s, and 10 s for a whole run', async () => {
     vi.useFakeTimers();
     const t = setUp({ banPhoto: never });
-    const hits = ['1', '2', '3', '4', '5', '6'].map((id) => nameHit(id));
+    const hits = ['1', '2', '3', '4', '5', '6'].map((id) => idHit(id));
     const startedAt = Date.now();
     const at: number[] = [];
     t.deps.post.mockImplementation(async () => {
@@ -184,7 +182,7 @@ describe('a ban alert with its picture', () => {
   it('makes none after the time a run set for them', async () => {
     const t = setUp();
     const run = { ...banReportRun(), picturesUntil: Date.now() + 500 };
-    await reportBanHits(t.deps, [nameHit()], undefined, undefined, run);
+    await reportBanHits(t.deps, [idHit()], undefined, undefined, run);
     expect(t.deps.picture).not.toHaveBeenCalled();
     expect(t.posts[0].picture).toBeUndefined();
   });
@@ -192,7 +190,7 @@ describe('a ban alert with its picture', () => {
   it('no longer true when asked right before the post: nothing is sent', async () => {
     const t = setUp();
     t.deps.stands.mockResolvedValue(false);
-    expect(await reportBanHits(t.deps, [nameHit()])).toMatchObject({
+    expect(await reportBanHits(t.deps, [idHit()])).toMatchObject({
       posted: 0,
       suppressed: 1,
     });
@@ -209,7 +207,7 @@ describe('a ban alert with its picture', () => {
       },
     });
     expect(
-      await reportBanHits(t.deps, [nameHit()], undefined, cancel.signal),
+      await reportBanHits(t.deps, [idHit()], undefined, cancel.signal),
     ).toMatchObject({ posted: 0, stopped: 1 });
     expect(t.posts).toEqual([]);
     expect(t.deps.release).toHaveBeenCalledTimes(1);
@@ -217,7 +215,7 @@ describe('a ban alert with its picture', () => {
 
   it('a post that did not land is released, not marked, for a later run', async () => {
     const t = setUp({}, false);
-    expect(await reportBanHits(t.deps, [nameHit()])).toMatchObject({
+    expect(await reportBanHits(t.deps, [idHit()])).toMatchObject({
       posted: 0,
       failed: 1,
     });
@@ -230,7 +228,7 @@ describe('a ban alert with its picture', () => {
     const t = setUp();
     const url = 'https://secure.meetupstatic.com/photos/member/a.jpeg';
     const run = { ...banReportRun(), photoUrls: () => [url] };
-    await reportBanHits(t.deps, [nameHit()], undefined, undefined, run);
+    await reportBanHits(t.deps, [idHit()], undefined, undefined, run);
     expect(t.deps.picture.mock.calls[0][1]).toEqual([url]);
     expect(JSON.stringify(t.deps.claimHit.mock.calls)).not.toContain('http');
   });

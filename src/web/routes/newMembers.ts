@@ -6,7 +6,8 @@
  *
  * What puts someone under "To check" is the ban watch's own matcher
  * (lib/bans/watch/match.ts) over the active bans, asked when the page opens,
- * so a lifted ban gives no label. This page only shows pictures.
+ * so a lifted ban gives no label. Close names show here only: the watch itself
+ * alerts on ids. This page only shows pictures.
  */
 import express, { RequestHandler, Response } from 'express';
 

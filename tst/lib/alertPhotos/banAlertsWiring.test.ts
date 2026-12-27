@@ -22,7 +22,7 @@ describe('the production wiring of a ban alert', () => {
   it('asks for the photos of the ids on the hit, and passes no name', async () => {
     const hit: BanHit = {
       source: 'link',
-      match: { banId: 7, reason: 'name' },
+      match: { banId: 7, reason: 'meetup-id' },
       subject: {
         meetupId: '1001',
         discordId: '111111111111111111',

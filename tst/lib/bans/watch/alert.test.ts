@@ -5,6 +5,7 @@ import { BANNED_TAB_URL } from '../../../../src/lib/bans/service.js';
 import {
   BAN_ALERT_CAP,
   BAN_MARK_TRIES,
+  BanAlertHit,
   BanHit,
   banHitClaim,
   banHitEntry,
@@ -31,17 +32,21 @@ const linksIn = (entry: LogEntry): string[] =>
 const NONE = { posted: 0, suppressed: 0, overCap: 0, failed: 0, stopped: 0 };
 const LEASE_MS = 11 * 60_000;
 
+/** A match on a name, as an earlier version stored them. */
 const nameHit = (meetupId: string, banId = 7): BanHit => ({
   match: { banId, reason: 'name' },
   source: 'roster',
   subject: { meetupId },
 });
 
-const rosterHit = (meetupId: string, banId = 7): BanHit => ({
+const rosterHit = (meetupId: string, banId = 7): BanAlertHit => ({
   match: { banId, reason: 'meetup-id' },
   source: 'roster',
   subject: { meetupId, name: 'Test Person' },
 });
+
+const alertHitFrom = (claim: Parameters<typeof banHitFromClaim>[0]) =>
+  banHitFromClaim(claim) as BanAlertHit;
 
 const textOf = (entry: LogEntry): string =>
   [
@@ -89,38 +94,9 @@ describe('banHitEntry', () => {
     expect(textOf(entry)).not.toMatch(/URGENT|likely|second account/i);
   });
 
-  it('uses the check title for a name match', () => {
-    const entry = banHitEntry({
-      match: { banId: 7, reason: 'name' },
-      source: 'pending',
-      subject: { meetupId: '1009', name: 'Test Person' },
-    });
-    expect(entry.title).toBe('Check: name close to a ban record');
-    expect(entry.description).toContain(
-      'Meetup member 1009 has asked to join the Meetup group.',
-    );
-    expect(entry.fields).toContainEqual({
-      name: 'Matched on',
-      value: 'Name',
-      inline: true,
-    });
-  });
-
-  it('says on a name match that it is most likely someone else', () => {
-    const entry = banHitEntry(nameHit('1009'));
-    expect(entry.description).toBe(
-      'Meetup member 1009 is in the Meetup group.\n' +
-        'Many members share a name: this is most likely a different person. ' +
-        'Compare with the ban record first.\n' +
-        'The bot has taken no action. A person decides.',
-    );
-    expect(banHitEntry(rosterHit('1001')).description).not.toContain(
-      'different person',
-    );
-  });
-
   it('has one line per source', () => {
-    const line = (hit: BanHit) => banHitEntry(hit).description?.split('\n')[0];
+    const line = (hit: BanAlertHit) =>
+      banHitEntry(hit).description?.split('\n')[0];
     const match = { banId: 7, reason: 'meetup-id' } as const;
     const subject = { meetupId: '1001', discordId: DISCORD };
     expect(
@@ -150,7 +126,8 @@ describe('banHitEntry', () => {
     const seenAt = new Date('2026-12-21T23:59:59Z');
     const match = { banId: 7, reason: 'meetup-id' } as const;
     const subject = { meetupId: '1001', discordId: DISCORD };
-    const text = (hit: BanHit) => banHitEntry({ ...hit, seenAt }).description;
+    const text = (hit: BanAlertHit) =>
+      banHitEntry({ ...hit, seenAt }).description;
     const DAY = 'on 21 December 2026 (UTC).';
     const HELD = 'This alert was held back until now.';
     const OPEN = 'The bot could not check whether it is still so.';
@@ -188,7 +165,7 @@ describe('banHitEntry', () => {
   ])(
     'an event id that is not one (%j) is neither shown nor stored',
     (eventId) => {
-      const hit: BanHit = {
+      const hit: BanAlertHit = {
         match: { banId: 7, reason: 'meetup-id' },
         source: 'rsvp',
         subject: { meetupId: '1001' },
@@ -234,7 +211,7 @@ describe('banHitEntry', () => {
   it('links the ban, and each profile and event whose id is known', () => {
     const match = { banId: 7, reason: 'meetup-id' } as const;
     const both = { meetupId: '1001', discordId: DISCORD };
-    const links = (hit: BanHit) => linksIn(banHitEntry(hit));
+    const links = (hit: BanAlertHit) => linksIn(banHitEntry(hit));
     expect(links({ match, source: 'roster', subject: both })).toEqual([
       BAN_LINK,
       MEETUP_LINK,
@@ -262,13 +239,13 @@ describe('banHitEntry', () => {
 
   it('an alert that was stored and is posted later has the same links', () => {
     const hit: BanHit = {
-      match: { banId: 7, reason: 'name' },
+      match: { banId: 7, reason: 'discord-id' },
       source: 'rsvp',
       subject: { meetupId: '1001', discordId: DISCORD },
       eventId: '501',
     };
     const claim = banHitClaim(hit, new Date('2026-12-21T18:00:00Z'));
-    expect(linksIn(banHitEntry(banHitFromClaim(claim)))).toEqual([
+    expect(linksIn(banHitEntry(alertHitFrom(claim)))).toEqual([
       BAN_LINK,
       MEETUP_LINK,
       DISCORD_LINK,
@@ -301,7 +278,7 @@ describe('banHitEntry', () => {
       'link',
       'server-join',
     ] as const) {
-      for (const reason of ['meetup-id', 'discord-id', 'name'] as const) {
+      for (const reason of ['meetup-id', 'discord-id', 'picture'] as const) {
         const text = textOf(
           banHitEntry({
             match: { banId: 7, reason },
@@ -351,7 +328,7 @@ describe('banHitKey', () => {
   it('has no key for a subject without a usable id', () => {
     expect(
       banHitKey({
-        match: { banId: 7, reason: 'name' },
+        match: { banId: 7, reason: 'meetup-id' },
         source: 'link',
         subject: { meetupId: 'not-digits', name: 'Test Person' },
       }),
@@ -361,9 +338,9 @@ describe('banHitKey', () => {
 
 describe('banHitClaim and banHitFromClaim', () => {
   it('stores ids only, and writes the same alert again from what is stored', () => {
-    const hits: BanHit[] = [
+    const hits: BanAlertHit[] = [
       rosterHit('1001'),
-      nameHit('1009'),
+      rosterHit('1009'),
       {
         match: { banId: 7, reason: 'meetup-id' },
         source: 'verify',
@@ -385,7 +362,7 @@ describe('banHitClaim and banHitFromClaim', () => {
       const claim = banHitClaim(hit);
       expect(claim).toBeDefined();
       expect(JSON.stringify(claim)).not.toMatch(/Test|Person/);
-      expect(banHitEntry(banHitFromClaim(claim))).toEqual(banHitEntry(hit));
+      expect(banHitEntry(alertHitFrom(claim))).toEqual(banHitEntry(hit));
       expect(banHitClaim(banHitFromClaim(claim))).toEqual(claim);
     }
     expect(banHitClaim(hits[2])).toEqual({
@@ -729,7 +706,7 @@ describe('reportBanHits', () => {
     });
   });
 
-  it("puts id matches first and one RSVP each before anyone's second", async () => {
+  it("puts everyone's first hit before anyone's second RSVP", async () => {
     const { deps, posted } = fakeAlertDeps();
     const rsvp = (meetupId: string, eventId: string): BanHit => ({
       match: { banId: 7, reason: 'meetup-id' },
@@ -738,46 +715,61 @@ describe('reportBanHits', () => {
       eventId,
     });
     const counts = await reportBanHits(deps, [
-      nameHit('2001'),
       ...['501', '502', '503', '504'].map((id) => rsvp('1001', id)),
       rsvp('1002', '501'),
       rosterHit('1003'),
     ]);
     expect(
       posted.map((entry) => /member (\d+)/.exec(entry.description ?? '')?.[1]),
-    ).toEqual(['1003', '1001', '1002', '1001', '1001', '2001', undefined]);
-    expect(counts).toEqual({ ...NONE, posted: 6, overCap: 1 });
+    ).toEqual(['1003', '1001', '1002', '1001', '1001', undefined]);
+    expect(counts).toEqual({ ...NONE, posted: 5, overCap: 1 });
   });
 
-  describe('a name alert first, then an id match', () => {
-    const verify = (
+  describe('a match on a name, stored by an earlier version', () => {
+    type Place = 'verify' | 'link' | 'server-join';
+    const seen = (
       reason: 'name' | 'meetup-id' | 'discord-id',
-      source: 'verify' | 'link' | 'server-join' = 'verify',
+      source: Place = 'verify',
     ): BanHit => ({
       source,
       match: { banId: 7, reason },
       subject: { discordId: DISCORD, meetupId: '3003' },
     });
 
-    it.each(['verify', 'link', 'server-join'] as const)(
-      'the id match gets through at %s, once, and no name after it',
+    it('is never claimed or posted, nor counted as waiting', async () => {
+      const { deps, posted } = fakeAlertDeps();
+      const names = Array.from({ length: 12 }, (_, i) =>
+        nameHit(String(2001 + i)),
+      );
+      expect(await reportBanHits(deps, names)).toEqual(NONE);
+      expect(deps.claimHit).not.toHaveBeenCalled();
+      expect(await reportBanHits(deps, [...names, rosterHit('1001')])).toEqual({
+        ...NONE,
+        posted: 1,
+      });
+      expect(posted.map((entry) => entry.title)).toEqual([
+        'URGENT: possible banned member',
+      ]);
+    });
+
+    it.each<Place>(['verify', 'link', 'server-join'])(
+      'and once alerted does not hold back an id match at %s, which goes out once',
       async (source) => {
-        const { deps, posted } = fakeAlertDeps();
-        await reportBanHits(deps, [verify('name')]);
-        await reportBanHits(deps, [verify('discord-id', source)]);
-        await reportBanHits(deps, [verify('meetup-id')]);
-        await reportBanHits(deps, [verify('name', source)]);
-        await reportBanHits(deps, [verify('name')]);
+        const { deps, posted, store } = fakeAlertDeps();
+        const old = banHitClaim(seen('name'));
+        await store.markPosted(old, await store.claimHit(old));
+        expect(store.postedCount()).toBe(1);
+        await reportBanHits(deps, [seen('discord-id', source)]);
+        await reportBanHits(deps, [seen('meetup-id')]);
         expect(posted.map((entry) => entry.title)).toEqual([
-          'Check: name close to a ban record',
           'URGENT: possible banned member',
         ]);
       },
     );
 
-    it('both in one batch is one alert, the id match', async () => {
+    it('in one batch with an id match leaves only that', async () => {
       const { deps, posted } = fakeAlertDeps();
-      await reportBanHits(deps, [verify('name'), verify('meetup-id', 'link')]);
+      await reportBanHits(deps, [seen('name'), seen('meetup-id', 'link')]);
       expect(posted.map((entry) => entry.title)).toEqual([
         'URGENT: possible banned member',
       ]);
@@ -897,7 +889,7 @@ describe('reportBanHits', () => {
     expect(
       await reportBanHits(deps, [
         {
-          match: { banId: 7, reason: 'name' },
+          match: { banId: 7, reason: 'meetup-id' },
           source: 'link',
           subject: { name: 'Test Person' },
         },

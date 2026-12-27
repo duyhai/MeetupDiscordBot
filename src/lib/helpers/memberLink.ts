@@ -124,7 +124,6 @@ export async function recordMeetupLink(
       await checkBanLive(productionBanLiveDeps(client), 'link', {
         meetupId: info.meetupId,
         discordId: user.id,
-        name: info.meetupName,
       });
     }
 

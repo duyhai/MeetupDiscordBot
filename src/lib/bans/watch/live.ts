@@ -54,10 +54,13 @@ export async function noteServerLeave(
   }
 }
 
+/** Who is checked. By id only: a name alone never alerts. */
+export type BanLiveSubject = Pick<BanSubject, 'meetupId' | 'discordId'>;
+
 async function check(
   deps: BanLiveDeps,
   source: BanLiveSource,
-  subject: BanSubject,
+  subject: BanLiveSubject,
   progress: { read: boolean },
 ): Promise<'done'> {
   if (!(await deps.enabled())) {
@@ -74,14 +77,13 @@ async function check(
     // about an earlier stay, whether or not anyone saw them leave.
     await noteServerLeave(deps, subject.discordId);
   }
-  const matches = matchSubject(buildBanAlertIndex(list), subject);
+  const ids: BanLiveSubject = {};
+  if (subject.meetupId !== undefined) ids.meetupId = subject.meetupId;
+  if (subject.discordId !== undefined) ids.discordId = subject.discordId;
+  const matches = matchSubject(buildBanAlertIndex(list), ids);
   if (matches.length === 0) {
     return 'done';
   }
-  // The name was only compared: a hit carries ids.
-  const ids: BanSubject = {};
-  if (subject.meetupId !== undefined) ids.meetupId = subject.meetupId;
-  if (subject.discordId !== undefined) ids.discordId = subject.discordId;
   await deps.report(matches.map((match) => ({ source, match, subject: ids })));
   return 'done';
 }
@@ -98,7 +100,7 @@ async function check(
 export async function checkBanLive(
   deps: BanLiveDeps,
   source: BanLiveSource,
-  subject: BanSubject,
+  subject: BanLiveSubject,
 ): Promise<void> {
   if (deps.breaker !== undefined && Date.now() < deps.breaker.until) {
     return;

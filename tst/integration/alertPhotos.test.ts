@@ -68,7 +68,7 @@ interface Sent {
   const report = () => {
     const hit: BanHit = {
       source: 'roster',
-      match: { banId, reason: 'name' },
+      match: { banId, reason: 'meetup-id' },
       subject: { meetupId: '2002' },
     };
     return reportBanHits(productionBanAlertDeps(client), [hit]);
@@ -102,6 +102,7 @@ interface Sent {
     });
     if (!outcome.ok) throw new Error('test ban was refused');
     banId = outcome.ban.id;
+    await bans.addIdentity(banId, 'meetup', '2002', STAFF);
     await pool.query(
       `UPDATE member_bans SET photo = $2, photo_source = 'profile',
          photo_updated_at = now() WHERE id = $1`,
